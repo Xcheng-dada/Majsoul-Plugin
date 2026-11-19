@@ -6,7 +6,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { drawText } from '../components/canvas.js';
 import { FONT } from '../components/fonts.js';
-import { findPoolTitleArt, splitPoolTitleArt } from './PoolTitleArt.js';
+import { findPoolTitleArt, splitPoolTitleArt, artSize } from './PoolTitleArt.js';
 import { CURRENCY_ICONS } from './CurrencyCard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -248,40 +248,42 @@ export async function renderGachaResultCard ({ title, items, wallet, lines, pool
     // 查官方艺术字素材（若卡池 logo 不含池名，则在 logo 前补上池名文字）
     const split = splitPoolTitleArt(poolTitle);
     const mainArt = split.art ? await loadRes(split.art).catch(() => null) : null;
-    const sufArt = (!split.artHasSuffix && split.suffixArt)
+    const sufArt = (!mainArt && !split.artHasSuffix && split.suffixArt)
       ? await loadRes(split.suffixArt).catch(() => null)
       : null;
 
     if (mainArt || sufArt) {
-      const artH = 76;
-      const MAIN_SIZE = 44;
+      // 按「主字字高」归一化：各素材主字占画布高的比例差很大（0.56~0.90），
+      // 统一按画布高度缩放会让联动池的 logo 明显偏小。
+      const GLYPH_H = 76;         // 目标主字字高（约为后缀文字 40px 的 1.9 倍）
+      const ART_MAX_H = 150;      // 画布高度上限
+      const ART_MAX_W = 380;      // 画布宽度上限（避免超宽联动图压掉右侧文字）
+      const MAIN_SIZE = 44;       // 补写池名文字的字号
       const SUF_SIZE = 40;
-      const mainTextW = (!mainArt && split.main)
-        ? measureMixed(ctx, split.main, MAIN_SIZE, FONT.kai, FONT.hei)
+
+      // 素材不含池名时补文字池名（联动池分男池/女池，只画联动名区分不出来）
+      const mainText = (!mainArt && split.main) ? split.main : '';
+      const mainTextW = mainText
+        ? measureMixed(ctx, mainText, MAIN_SIZE, FONT.kai, FONT.hei)
         : 0;
-      const mainArtW = mainArt ? Math.round(mainArt.width * artH / mainArt.height) : 0;
-      const sufArtW = sufArt ? Math.round(sufArt.width * artH / sufArt.height) : 0;
+
+      const logo = mainArt || sufArt;
+      const logoSz = artSize(logo, GLYPH_H, ART_MAX_H, ART_MAX_W);
       const sufW = suffix ? measureMixed(ctx, suffix, SUF_SIZE, FONT.kai, FONT.hei) : 0;
 
-      const gapBeforeLogo = (mainTextW > 0 && (mainArtW > 0 || sufArtW > 0)) ? 18 : 0;
-      const gapBetweenLogos = (mainArtW > 0 && sufArtW > 0) ? 16 : 0;
+      const gapBeforeLogo = (mainTextW > 0 && logoSz) ? 18 : 0;
       const gapAfterLogo = suffix ? 24 : 0;
 
-      const totalW = mainTextW + gapBeforeLogo + mainArtW + gapBetweenLogos + sufArtW + gapAfterLogo + sufW;
+      const totalW = mainTextW + gapBeforeLogo + logoSz.w + gapAfterLogo + sufW;
       let curX = Math.round((W - totalW) / 2);
 
       if (mainTextW > 0) {
-        drawMixedFont(ctx, split.main, curX, y, MAIN_SIZE, '#FFE9B8', 'left', FONT.kai, FONT.hei);
+        drawMixedFont(ctx, mainText, curX, y, MAIN_SIZE, '#FFE9B8', 'left', FONT.kai, FONT.hei);
         curX += mainTextW + gapBeforeLogo;
       }
-      if (mainArt) {
-        ctx.drawImage(mainArt, curX, y - artH / 2 - 4, mainArtW, artH);
-        curX += mainArtW + gapBetweenLogos;
-      }
-      if (sufArt) {
-        ctx.drawImage(sufArt, curX, y - artH / 2 - 4, sufArtW, artH);
-        curX += sufArtW;
-      }
+      ctx.drawImage(logo, curX, y - logoSz.h / 2 + logoSz.offY, logoSz.w, logoSz.h);
+      curX += logoSz.w;
+
       if (suffix) {
         drawMixedFont(ctx, suffix, curX + gapAfterLogo, y, SUF_SIZE, '#FFE9B8',
           'left', FONT.kai, FONT.hei);
@@ -354,9 +356,24 @@ export async function renderGachaResultCard ({ title, items, wallet, lines, pool
           ctx.fillRect(x, y, ICON, ICON);
         }
 
-        // 名称：红豆大黑体
+        // 名称：红豆大黑体；超出单元格宽度时先缩字号，仍超则截断加省略号，
+        //       否则长装扮名（如「立直音乐-一触即发」）会压到相邻格子的名字上
         const label = it.count > 1 ? `${base}x${it.count}` : base;
-        drawText(ctx, label, x + ICON / 2, y + ICON + 32, 26, '#FFF3D6', 'center', 'bold', FONT.name);
+        const nameMaxW = ICON + GAP - 16;
+        let nameSize = 26;
+        ctx.font = `bold ${nameSize}px ${FONT.name}`;
+        while (nameSize > 15 && ctx.measureText(label).width > nameMaxW) {
+          nameSize -= 1;
+          ctx.font = `bold ${nameSize}px ${FONT.name}`;
+        }
+        let nameOut = label;
+        if (ctx.measureText(nameOut).width > nameMaxW) {
+          while (nameOut.length > 1 && ctx.measureText(nameOut + '…').width > nameMaxW) {
+            nameOut = nameOut.slice(0, -1);
+          }
+          nameOut += '…';
+        }
+        drawText(ctx, nameOut, x + ICON / 2, y + ICON + 32, nameSize, '#FFF3D6', 'center', 'bold', FONT.name);
         if (it.tag) {
           // 重复转化说明：字数较多，按单元格宽度自动缩字号，避免与相邻物品文字重叠
           let tagSize = 22;

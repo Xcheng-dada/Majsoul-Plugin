@@ -4,6 +4,7 @@
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { createCanvas } from '@napi-rs/canvas';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GACHA_DIR = path.join(__dirname, '..', 'resources', 'gacha');
@@ -61,16 +62,20 @@ const TITLE_ART = [
   ['竹林仲夏', 'pool_zhulin_zhongxia.png'],
 
   // ---- 联动（樱花/竹林特别寻觅）----
+  // ① 图片里已自带「特别寻觅 + 樱花/竹林 + 联动名」→ 整张直接画，不再补文字
+  //    （芙莉莲的联动名在图里偏小，但确实存在，故也不需要补文字）
   ['蔚蓝档案（樱花特别寻觅）', 'pool_sakura_bluearchive.png'],
   ['蔚蓝档案（竹林特别寻觅）', 'pool_zhulin_bluearchive.png'],
+  ['葬送的芙莉莲（樱花特别寻觅）', 'pool_sakura_collab_fulilian.png'],
+  ['葬送的芙莉莲（竹林特别寻觅）', 'pool_zhulin_collab_fulilian.png'],
+  // ② 以下素材只画「樱花/竹林 + 特别寻觅」，不含池名 → 只能当后缀用，
+  //    池名由调用方补文字（联动池分男池/女池，只画联动名区分不出来）
   ['刀剑神域（樱花特别寻觅）', 'pool_sakura_special_daojian.png'],
   ['刀剑神域（竹林特别寻觅）', 'pool_zhulin_special_daojian.png'],
   ['斗牌传说（樱花特别寻觅）', 'pool_sakura_special_doupai.png'],
   ['斗牌传说（竹林特别寻觅）', 'pool_zhulin_special_doupai.png'],
-  ['偶像大师（樱花特别寻觅）', 'pool_sakura_special_imas.png'],
-  ['偶像大师（竹林特别寻觅）', 'pool_zhulin_special_imas.png'],
-  ['葬送的芙莉莲（樱花特别寻觅）', 'pool_sakura_special_fulilian.png'],
-  ['葬送的芙莉莲（竹林特别寻觅）', 'pool_zhulin_special_fulilian.png'],
+  ['偶像大师闪耀色彩（樱花特别寻觅）', 'pool_sakura_special_imas.png'],
+  ['偶像大师闪耀色彩（竹林特别寻觅）', 'pool_zhulin_special_imas.png'],
   ['（樱花特别寻觅）', 'pool_sakura_special2.png'],
   ['（竹林特别寻觅）', 'pool_zhulin_special2.png']
 ];
@@ -117,61 +122,170 @@ export function findPoolTitleArt (title) {
 }
 
 /**
- * 拆分「联动池显示名」为「主体名 + 后缀艺术字」，供排期图等需要
- * 「文字池名 + 官方后缀艺术字」组合展示的场景使用。
+ * 在 TITLE_ART 里找「含池名的完整标题图」。
  *
- * 行为：
- *   - 名里带「（樱花特别寻觅）」「（竹林特别寻觅）」时：
- *       main  = 主体名（如「狂赌之渊」）
- *       suffix = 后缀文字（如「（樱花特别寻觅）」）
- *       art    = 该池**专属**的主体艺术字；没有专属素材时返回 null
- *                （此时调用方用 main 画文字，再画通用后缀艺术字）
- *       suffixArt = 通用后缀艺术字（「樱花特别寻觅」/「竹林特别寻觅」）
- *   - 名里不带后缀时：main = 原名，art = 该池艺术字，suffix/suffixArt 为空
+ * ⚠️ 排除 `pool_*_special_*.png`：这类素材只画「樱花/竹林 + 特别寻觅」，
+ *    **不含池名**，画出来看不出是哪个池，只能当后缀用。
+ * ⚠️ 同时按樱花/竹林配色过滤，避免樱花版被拿去当竹林版的图。
+ *
+ * @param {string} main 池主体名（已剥掉「（樱花特别寻觅）」后缀）
+ * @param {'sakura'|'zhulin'} mark 配色
+ * @returns {string|null} 素材绝对路径
+ */
+function pickOwnArt (main, mark) {
+  const other = mark === 'sakura' ? 'zhulin' : 'sakura';
+  const sorted = [...TITLE_ART].sort((a, b) => b[0].length - a[0].length);
+  for (const [key, file] of sorted) {
+    if (!key.includes(main)) continue;                 // 键里必须含主体名
+    if (key === '（樱花特别寻觅）' || key === '（竹林特别寻觅）') continue;  // 通用后缀
+    if (file.includes('_special')) continue;           // 后缀素材，不是主体图
+    if (file.includes('sakura') && file.includes('zhulin')) continue;  // 配色不明，跳过
+    if (file.includes(other) && !file.includes(mark)) continue;        // 配色不符
+    const p = path.join(GACHA_DIR, file);
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+/**
+ * 素材只含「樱花/竹林 + 特别寻觅」的联动池：后缀艺术字用该池配色版，
+ * 池名由调用方用文字补全。
+ */
+const COLLAB_SUFFIX_ART = {
+  斗牌传说: { sakura: 'pool_sakura_special_doupai.png', zhulin: 'pool_zhulin_special_doupai.png' },
+  偶像大师闪耀色彩: { sakura: 'pool_sakura_special_imas.png', zhulin: 'pool_zhulin_special_imas.png' },
+  刀剑神域: { sakura: 'pool_sakura_special_daojian.png', zhulin: 'pool_zhulin_special_daojian.png' }
+};
+
+/**
+ * 拆分卡池显示名，供卡池一览/排期图/寻觅结果共用。
+ *
+ * 设计原则（用户要求，m05130）：
+ *   - 联动池分**男池/女池**（同一联动两套立绘），只画联动名区分不出来，
+ *     所以**必须补文字池名**；
+ *   - 但素材本身已含池名时（蔚蓝档案、葬送的芙莉莲）不补文字，整张直接画；
+ *   - 「素材只是樱花/竹林 + 特别寻觅」时 → suffix 返回文字，调用方补池名文字。
  *
  * @param {string} title 卡池显示名
- * @returns {{main:string, art:string|null, suffix:string, suffixArt:string|null}}
+ * @returns {{main:string, art:string|null, artHasSuffix:boolean, suffix:string, suffixArt:string|null}}
  */
 export function splitPoolTitleArt (title) {
-  const empty = { main: '', art: null, suffix: '', suffixArt: null };
+  const empty = { main: '', art: null, artHasSuffix: false, suffix: '', suffixArt: null };
   if (!title) return empty;
   const s = String(title).trim();
 
   const m = s.match(/^(.+?)（(樱花|竹林)特别寻觅）$/);
   if (!m) {
-    return { main: s, art: findPoolTitleArt(s), suffix: '', suffixArt: null };
+    // 非常规联动池：直接用专属艺术字（樱花烂漫/竹林深篁/贵人池等）
+    return { main: s, art: findPoolTitleArt(s), artHasSuffix: true, suffix: '', suffixArt: null };
   }
 
   const main = m[1].trim();
-  const suffix = `（${m[2]}特别寻觅）`;
-  const suffixArt = findPoolTitleArt(s) || findPoolTitleArt(suffix);   // 优先该池配色的特别寻觅后缀图，再回退通用后缀素材
+  const mark = m[2] === '樱花' ? 'sakura' : 'zhulin';
+  const suffixText = `（${m[2]}特别寻觅）`;
 
-  // 主体专属艺术字：
-  // ⚠️ 实测 resources/gacha 里 pool_*_special_<池>*.png 素材画的都只是
-  //    「樱花/竹林 + 特别寻觅」，**不含联动池名**，不能代表主体名
-  //    （否则图上只剩「竹林特别寻觅」，看不出是哪个池）。
-  //    这类素材统一当后缀素材用，主体名由调用方文字补全。
-  //
-  // 只有 TITLE_ART 里存在「键含主体名 + 素材真的含主体名」时才用艺术字。
-  // 当前联动池均不满足，故实际恒为 null；保留逻辑以备将来补充真素材。
-  let art = null;
-  let artHasSuffix = false;
-  const MARK = ['sakura', 'zhulin'];
-  const suffixMark = m[2] === '樱花' ? 'sakura' : 'zhulin';
-  const sorted = [...TITLE_ART].sort((a, b) => b[0].length - a[0].length);
-  for (const [key, file] of sorted) {
-    if (!key.includes(main)) continue;                 // 键里必须含主体名
-    if (key === `（${m[2]}特别寻觅）`) continue;         // 跳过通用后缀
-    // 素材若不是「special」后缀图，才可能是真主体图
-    if (file.includes('_special')) continue;
-    // 若素材名带樱花/竹林标记，必须与当前后缀一致
-    const other = suffixMark === 'sakura' ? 'zhulin' : 'sakura';
-    if (MARK.some(k => file.includes(k)) && file.includes(other) && !file.includes(suffixMark)) continue;
-    const p = path.join(GACHA_DIR, file);
-    if (fs.existsSync(p)) { art = p; artHasSuffix = true; break; }
+  // 1) 有「含池名的完整标题图」→ 整张画，不补文字（蔚蓝档案 / 葬送的芙莉莲）
+  const own = pickOwnArt(main, mark);
+  if (own) {
+    return { main, art: own, artHasSuffix: true, suffix: '', suffixArt: null };
   }
 
-  return { main, art, artHasSuffix, suffix, suffixArt };
+  // 2) 素材不含池名 → 返回文字后缀，调用方补文字池名
+  const sufFile = COLLAB_SUFFIX_ART[main]?.[mark]
+    || (mark === 'sakura' ? 'pool_sakura_special2.png' : 'pool_zhulin_special2.png');
+  const sufPath = path.join(GACHA_DIR, sufFile);
+  return {
+    main,
+    art: null,
+    artHasSuffix: false,
+    suffix: suffixText,
+    suffixArt: fs.existsSync(sufPath) ? sufPath : null
+  };
+}
+
+// ---- 标题艺术字尺寸归一化（卡池一览 / 排期 / 寻觅结果共用）----
+// resources/gacha 里各素材的「樱花/竹林」主字占画布高度的比例差得很大
+// （0.564 ~ 0.902）：联动池标题上半部常有「雀魂×联动名」logo，
+// 主字只占画布的一半多一点。若统一按画布高度缩放，这些图的字会明显偏小。
+// 故改成「按主字实际字高」归一化：先测出主字字高占比，再反算画布该画多大。
+const _glyphRatioCache = new WeakMap();
+
+/**
+ * 测量素材里「主字」（樱花/竹林大字）的字高占画布高度的比例，以及主字顶边的位置。
+ * 主字行 = ink 宽度内不透明像素占比 > 25% 的连续行里最长的一段。
+ * 测不到时回退 { ratio: 0.86, top: 0.14 }（常规樱花系素材的典型值）。
+ * @returns {{ ratio:number, top:number }} top 为主字顶边 / 画布高
+ */
+export function measureGlyph (img) {
+  if (_glyphRatioCache.has(img)) return _glyphRatioCache.get(img);
+  const w = img.width;
+  const h = img.height;
+  const canvas = createCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+  const { data } = ctx.getImageData(0, 0, w, h);
+
+  // 列投影 → ink 左右边界
+  const colMax = new Uint8Array(w);
+  for (let y = 0; y < h; y++) {
+    const base = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      const a = data[base + x * 4 + 3];
+      if (a > colMax[x]) colMax[x] = a;
+    }
+  }
+  let c0 = 0;
+  let c1 = w - 1;
+  while (c0 < w && colMax[c0] <= 16) c0++;
+  while (c1 > c0 && colMax[c1] <= 16) c1--;
+
+  // 行投影（只统计 ink 宽度内）→ 取最长的连续「密」行段
+  const inkW = c1 - c0 + 1;
+  const dense = new Uint8Array(h);
+  for (let y = 0; y < h; y++) {
+    const base = y * w * 4;
+    let cnt = 0;
+    for (let x = c0; x <= c1; x++) if (data[base + x * 4 + 3] > 16) cnt++;
+    dense[y] = cnt > inkW * 0.25 ? 1 : 0;
+  }
+  let bestS = 0;
+  let bestE = 0;
+  let s = -1;
+  for (let y = 0; y <= h; y++) {
+    const d = y < h ? dense[y] : 0;
+    if (d) {
+      if (s < 0) s = y;
+    } else if (s >= 0) {
+      if (y - s > bestE - bestS) { bestS = s; bestE = y; }
+      s = -1;
+    }
+  }
+
+  const ratio = bestE > bestS ? (bestE - bestS) / h : 0;
+  const info = (ratio > 0.2 && ratio <= 1)
+    ? { ratio, top: bestS / h }
+    : { ratio: 0.86, top: 0.14 };
+  _glyphRatioCache.set(img, info);
+  return info;
+}
+
+/**
+ * 按主字字高归一化后的绘制尺寸与垂直偏移。
+ * @param {object} img 已加载的素材
+ * @param {number} glyphH 目标主字字高（px）
+ * @param {number} [maxH] 画布最大高度（防止窄长宽比的图撑出行高）
+ * @param {number} [maxW] 画布最大宽度
+ * @returns {{w:number, h:number, offY:number}} offY 为把主字垂直居中所需要的额外偏移
+ */
+export function artSize (img, glyphH, maxH = Infinity, maxW = Infinity) {
+  const { ratio, top } = measureGlyph(img);
+  let h = glyphH / ratio;
+  let w = img.width * h / img.height;
+  if (h > maxH) { const k = maxH / h; h *= k; w *= k; }
+  if (w > maxW) { const k = maxW / w; h *= k; w *= k; }
+  // 主字中心相对画布中心的偏移：让主字（而不是整张画布）垂直居中
+  const offY = -(top + ratio / 2 - 0.5) * h;
+  return { w: Math.round(w), h: Math.round(h), offY: Math.round(offY) };
 }
 
 export { GACHA_DIR };

@@ -10,7 +10,7 @@
 </div>
 <h4 align = "center"></h4>
 <div align="center">
-  <img src="https://img.shields.io/badge/version-7.2.8-blue" alt="version">
+  <img src="https://img.shields.io/badge/version-7.2.9-blue" alt="version">
 </div>
 <div align="center">
   <a href="https://nodejs.org/">

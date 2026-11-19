@@ -7,7 +7,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { FONT } from '../components/fonts.js';
-import { findPoolTitleArt, splitPoolTitleArt } from './PoolTitleArt.js';
+import { findPoolTitleArt, splitPoolTitleArt, artSize } from './PoolTitleArt.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RESOURCES_ROOT = path.join(__dirname, '..', 'resources');
@@ -29,15 +29,21 @@ const TITLE_Y = 62;
 // 上方：当前卡池 + UP 雀士（同一横带）
 const BAND_LABEL_Y = 140;      // 「当前卡池」「UP 雀士」小标签 y
 const BAND_CY = 214;           // 该横带的垂直中心（艺术字与头像共用）
-const CUR_ART_H = 62;          // 当前池艺术字高度
+const CUR_ART_H = 62;          // 当前池艺术字名义高度（真正尺寸按主字字高归一化）
+const CUR_GLYPH_H = 54;        // 当前池主字目标字高
+const CUR_ART_MAX_H = 96;      // 当前池画布高度上限
+const CUR_SUF_H = 44;          // 当前池「樱花/竹林 特别寻觅」后缀图的高度（固定）
 const AV = 86;                 // UP 头像尺寸
 const AV_GAP = 24;
 const NAME_SIZE = 19;
 const UP_LABEL_GAP = 56;       // 当前池艺术字与 UP 区的间距
 
-const ROW_ART_H = 44;
+const ROW_ART_H = 44;          // 列表行艺术字名义高度（真正尺寸按主字字高归一化）
+const ROW_GLYPH_H = 38;        // 列表行主字目标字高
+const ROW_ART_MAX_H = 62;      // 列表行画布高度上限
 const ROW_H = 64;          // 普通行（只有池名）
 const ROW_GAP = 8;
+const ROW_SUF_H = 40;      // 列表行「樱花/竹林 特别寻觅」后缀图高度（固定）
 
 // 顶部当前池 UP 装扮缩略图（与 UP 雀士头像同尺寸，视觉才统一）
 const TOP_DECOR_TS = AV;
@@ -218,10 +224,45 @@ export async function renderPoolListCard ({ currentName, currentPoolId = '', upN
   const upList = (upNames || []).filter(Boolean);
   const upDecorList = (upDecorNames || []).filter(Boolean);
 
+  // 当前池艺术字：尺寸必须在布局阶段算好（归一化后画布高度会超过名义值，
+  // 影响倒计时与横带下沿）
+  const curSplit = splitPoolTitleArt(currentName);
+  const curMainArt = curSplit.art ? await loadRes(curSplit.art).catch(() => null) : null;
+  const curSufArt = (!curSplit.artHasSuffix && curSplit.suffixArt)
+    ? await loadRes(curSplit.suffixArt).catch(() => null)
+    : null;
+
+  // 池名宽度预算：素材不含池名时（curSufArt 且无 curMainArt）要补文字池名
+  const curNeedsText = !curMainArt && !!curSufArt;
+  const CUR_TEXT_MAX_W = 220;
+  let curTextSize = 30;
+  let curTextW = 0;
+  let curText = '';
+  if (curNeedsText) {
+    curText = curSplit.main || currentName || '未知卡池';
+    const mctx = createCanvas(1, 1).getContext('2d');
+    mctx.font = `bold ${curTextSize}px ${FONT.name}`;
+    while (curTextSize > 22 && mctx.measureText(curText).width > CUR_TEXT_MAX_W) {
+      curTextSize -= 2;
+      mctx.font = `bold ${curTextSize}px ${FONT.name}`;
+    }
+    curTextW = Math.min(mctx.measureText(curText).width, CUR_TEXT_MAX_W);
+  }
+  // 后缀图尺寸：固定高度，宽度按原始比例
+  const curSufW = curSufArt ? Math.round(curSufArt.width * CUR_SUF_H / curSufArt.height) : 0;
+
+  const curArt = curMainArt ? artSize(curMainArt, CUR_GLYPH_H, CUR_ART_MAX_H) : null;
+  const curArtH = curArt ? curArt.h : CUR_ART_H;
+  const curArtTop = curArt ? BAND_CY - curArtH / 2 + curArt.offY : BAND_CY - CUR_ART_H / 2;
+
   // ---- 动态布局 ----
   // 顶部横带底部 = 头像名 / 当前池倒计时 / UP 装扮行 三者的最大下沿
   const AV_BOTTOM = BAND_CY + AV / 2 + 10 + NAME_SIZE;         // 头像 + 名字
-  const CUR_CD_Y = BAND_CY + CUR_ART_H / 2 + 24;               // 当前池倒计时
+  // 当前池图形的下沿：主体图用归一化后的画布底，后缀图用固定高度底
+  const curVisualBottom = curNeedsText
+    ? BAND_CY + CUR_SUF_H / 2
+    : curArtTop + curArtH;
+  const CUR_CD_Y = curVisualBottom + 24;                       // 当前池倒计时
   // UP 装扮独占一行时，其底部 = 缩略图底 + 名字
   const hasTopDecor = (upDecorNames || []).some(n => !!findDecorationImage(n, currentPoolId));
   const DECOR_BOTTOM = hasTopDecor
@@ -265,46 +306,18 @@ export async function renderPoolListCard ({ currentName, currentPoolId = '', upN
   ctx.fillText('当前卡池', PAD_X, BAND_LABEL_Y);
 
   // 当前池艺术字（联动池若官方素材不含池名，则补上主体文字 + 后缀艺术字）
-  const curSplit = splitPoolTitleArt(currentName);
-  const curMainArt = curSplit.art ? await loadRes(curSplit.art).catch(() => null) : null;
-  const curSufArt = (!curSplit.artHasSuffix && curSplit.suffixArt)
-    ? await loadRes(curSplit.suffixArt).catch(() => null)
-    : null;
   let curW = 0;
-  if (curMainArt) {
-    const artW = Math.round(curMainArt.width * CUR_ART_H / curMainArt.height);
-    ctx.drawImage(curMainArt, PAD_X, BAND_CY - CUR_ART_H / 2, artW, CUR_ART_H);
-    curW = artW;
-    if (curSufArt) {
-      const sH = 44;
-      const sW = Math.round(curSufArt.width * sH / curSufArt.height);
-      ctx.drawImage(curSufArt, PAD_X + curW + 12, BAND_CY - sH / 2, sW, sH);
-      curW += 12 + sW;
-    }
+  if (curMainArt && curArt) {
+    ctx.drawImage(curMainArt, PAD_X, curArtTop, curArt.w, curArt.h);
+    curW = curArt.w;
   } else if (curSufArt) {
-    // 联动池：上方/左侧写池名，联动过多UP角色时上下叠放避免挤压右侧 4 个 UP 头像
-    const mainText = curSplit.main || currentName || '未知卡池';
-    let fontSize = 30;
-    ctx.font = `bold ${fontSize}px ${FONT.name}`;
-    while (fontSize > 22 && ctx.measureText(mainText).width > 220) {
-      fontSize -= 2;
-      ctx.font = `bold ${fontSize}px ${FONT.name}`;
-    }
-    const mainW = Math.min(ctx.measureText(mainText).width, 220);
-    const sH = 46;
-    const sW = Math.round(curSufArt.width * sH / curSufArt.height);
-    if (upList.length >= 3 && mainW + 12 + sW > 260) {
-      // 上方池名文字 + 下方特别寻觅艺术字，控制总宽保证右侧 4 个 UP 雀士不越界
-      drawMixed(ctx, mainText, PAD_X, BAND_CY - 22, fontSize, '#FFE9B8', 'left', FONT.name, FONT.hei);
-      ctx.drawImage(curSufArt, PAD_X, BAND_CY + 2, sW, sH);
-      curW = Math.max(mainW, sW);
-    } else {
-      drawMixed(ctx, mainText, PAD_X, BAND_CY, fontSize, '#FFE9B8', 'left', FONT.name, FONT.hei);
-      ctx.drawImage(curSufArt, PAD_X + mainW + 12, BAND_CY - sH / 2, sW, sH);
-      curW = mainW + 12 + sW;
-    }
+    // 联动池的官方素材只有「樱花/竹林 + 特别寻觅」，不含池名 → 补文字池名
+    // （联动池分男池/女池，只画联动名区分不出来，故必须写池名）
+    drawMixed(ctx, curText, PAD_X, BAND_CY, curTextSize, '#FFE9B8', 'left', FONT.name, FONT.hei);
+    ctx.drawImage(curSufArt, PAD_X + curTextW + 14, BAND_CY - CUR_SUF_H / 2, curSufW, CUR_SUF_H);
+    curW = curTextW + 14 + curSufW;
   } else {
-    // 无素材时用文字，宽度按测量值估算
+    // 既无主体图也无后缀图的池：纯文字
     ctx.font = `bold 34px ${FONT.name}`;
     curW = Math.min(ctx.measureText(currentName || '未知卡池').width, 360);
     drawMixed(ctx, currentName || '未知卡池', PAD_X, BAND_CY + 10, 34, '#FFF6E0', 'left', FONT.name, FONT.hei);
@@ -312,8 +325,7 @@ export async function renderPoolListCard ({ currentName, currentPoolId = '', upN
 
   // 当前池剩余时间（限时池才显示，画在池名艺术字下方）
   if (currentCountdown) {
-    const cdY = (!curMainArt && curSufArt && upList.length >= 3) ? CUR_CD_Y + 14 : CUR_CD_Y;
-    drawMixed(ctx, currentCountdown, PAD_X, cdY, 19, '#9FD8A0', 'left', FONT.kai, FONT.hei, 'normal');
+    drawMixed(ctx, currentCountdown, PAD_X, CUR_CD_Y, 19, '#9FD8A0', 'left', FONT.kai, FONT.hei, 'normal');
   }
 
   // UP 雀士：放在当前卡池右侧
@@ -457,43 +469,40 @@ export async function renderPoolListCard ({ currentName, currentPoolId = '', upN
     ctx.lineWidth = isCur ? 2 : 1.2;
     ctx.stroke();
 
-    // 池名艺术字（联动池若官方素材不含池名，则「文字主体名 + 后缀艺术字」组合展示）
+    // 池名：素材自带池名则整张画；只有「特别寻觅」后缀素材时补文字池名
     const artCy = cy;
     const split = splitPoolTitleArt(p.name);
     const mainArt = split.art ? await loadRes(split.art).catch(() => null) : null;
     let artRight = PAD_X + 22;
     if (mainArt) {
-      const artH = ROW_ART_H;
-      const artW = Math.round(mainArt.width * artH / mainArt.height);
-      ctx.drawImage(mainArt, artRight, artCy - artH / 2, artW, artH);
-      artRight += artW;
-    } else if (split.main) {
+      const sz = artSize(mainArt, ROW_GLYPH_H, ROW_ART_MAX_H);
+      ctx.drawImage(mainArt, artRight, artCy - sz.h / 2 + sz.offY, sz.w, sz.h);
+      artRight += sz.w;
+    } else {
+      // 联动池素材不含池名 → 写文字池名（分男池/女池，只画联动名区分不出来）
       let fontSize = 24;
       ctx.font = `bold ${fontSize}px ${FONT.name}`;
-      while (fontSize > 18 && ctx.measureText(split.main).width > 220) {
+      const label = split.main || p.name || '未知卡池';
+      while (fontSize > 18 && ctx.measureText(label).width > 220) {
         fontSize -= 2;
         ctx.font = `bold ${fontSize}px ${FONT.name}`;
       }
-      const tw = Math.min(ctx.measureText(split.main).width, 240);
-      drawMixed(ctx, split.main, artRight, artCy, fontSize,
+      const tw = Math.min(ctx.measureText(label).width, 240);
+      drawMixed(ctx, label, artRight, artCy, fontSize,
         isCur ? '#FFE9B8' : '#E6DCC8', 'left', FONT.name, FONT.hei);
       artRight += tw;
     }
 
+    // 后缀艺术字（「樱花/竹林 特别寻觅」）：主体图已自带后缀则跳过，固定高度
     if (!split.artHasSuffix && split.suffixArt) {
       const sArt = await loadRes(split.suffixArt).catch(() => null);
       if (sArt) {
         artRight += 10;
-        const sH = 34;
+        const sH = ROW_SUF_H;
         const sW = Math.round(sArt.width * sH / sArt.height);
         ctx.drawImage(sArt, artRight, artCy - sH / 2, sW, sH);
         artRight += sW;
       }
-    } else if (!split.artHasSuffix && split.suffix) {
-      ctx.font = `bold 20px ${FONT.name}`;
-      drawMixed(ctx, split.suffix, artRight, artCy, 20,
-        isCur ? '#FFE9B8' : '#C9BFA8', 'left', FONT.name, FONT.hei);
-      artRight += Math.min(ctx.measureText(split.suffix).width, 200);
     }
 
     // 联动池标签：樱花版（紫）/ 竹林版（绿）
@@ -743,47 +752,40 @@ export async function renderPoolScheduleCard ({ rows = [], footer }) {
     ctx.lineWidth = r.status === 'open' ? 2 : 1.2;
     ctx.stroke();
 
-    // 池名：联动池用「文字主体名 + 官方后缀艺术字」，其余用艺术字或纯文字
-    // （狂赌之渊等联动池没有专属主体素材，只靠「樱花特别寻觅」艺术字看不出是哪个池）
+    // 池名：素材自带池名则整张画；只有「特别寻觅」后缀素材时补文字池名
     const split = splitPoolTitleArt(r.name);
     let cursorX = PAD_X + 22;
     const rowCy = y + ROW_H_S / 2;
 
-    // 主体部分：有含主体名的专属艺术字就画，否则写文字
-    // （联动池现有素材只画「樱花/竹林特别寻觅」，不含池名，故走文字分支）
     const mainArt = split.art ? await loadRes(split.art).catch(() => null) : null;
     if (mainArt) {
-      let artH = 42;
-      let artW = Math.round(mainArt.width * artH / mainArt.height);
-      if (artW > 300) {
-        artW = 300;
-        artH = Math.round(mainArt.height * artW / mainArt.width);
+      const sz = artSize(mainArt, 34, 62, 300);
+      ctx.drawImage(mainArt, cursorX, rowCy - sz.h / 2 + sz.offY, sz.w, sz.h);
+      cursorX += sz.w;
+    } else {
+      // 联动池素材不含池名 → 写文字池名（分男池/女池，只画联动名区分不出来）
+      const label = split.main || r.name || '未知卡池';
+      let fontSize = 26;
+      ctx.font = `bold ${fontSize}px ${FONT.name}`;
+      while (fontSize > 20 && ctx.measureText(label).width > 240) {
+        fontSize -= 2;
+        ctx.font = `bold ${fontSize}px ${FONT.name}`;
       }
-      ctx.drawImage(mainArt, cursorX, y + (ROW_H_S - artH) / 2, artW, artH);
-      cursorX += artW;
-    } else if (split.main) {
-      ctx.font = `bold 26px ${FONT.name}`;
-      const tw = Math.min(ctx.measureText(split.main).width, 240);
-      drawMixed(ctx, split.main, cursorX, rowCy, 26, '#E6DCC8', 'left', FONT.name, FONT.hei);
+      const tw = Math.min(ctx.measureText(label).width, 240);
+      drawMixed(ctx, label, cursorX, rowCy, fontSize, '#E6DCC8', 'left', FONT.name, FONT.hei);
       cursorX += tw;
     }
 
-    // 后缀艺术字（「樱花特别寻觅」/「竹林特别寻觅」）：紧跟主体
-    if (split.artHasSuffix) {
-      // 主体素材已完整表达，跳过后缀
-    } else if (split.suffixArt) {
+    // 后缀艺术字（「樱花/竹林 特别寻觅」）：主体图已自带后缀则跳过，固定高度
+    if (!split.artHasSuffix && split.suffixArt) {
       const sArt = await loadRes(split.suffixArt).catch(() => null);
       if (sArt) {
         cursorX += 12;
-        const sH = 34;      // 后缀高度接近主体文字，避免看起来像小字注释
+        const sH = 34;
         const sW = Math.round(sArt.width * sH / sArt.height);
         ctx.drawImage(sArt, cursorX, rowCy - sH / 2, sW, sH);
         cursorX += sW;
       }
-    } else if (split.suffix) {
-      ctx.font = `bold 20px ${FONT.name}`;
-      drawMixed(ctx, split.suffix, cursorX, rowCy, 20, '#C9BFA8', 'left', FONT.name, FONT.hei);
-      cursorX += Math.min(ctx.measureText(split.suffix).width, 200);
     }
 
     // 状态标签
