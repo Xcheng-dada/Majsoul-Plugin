@@ -520,9 +520,10 @@ export async function renderPoolListCard ({ currentName, currentPoolId = '', upN
     // 该池的 UP 雀士 / UP 装扮：单行排在池名右侧的空白区域
     // （非当前池才显示，当前池的已在顶部展示）
     if (hasUp) {
-      const TS = 30;                                  // 行内缩略图边长
       const TGAP = 6;
       const gapLeft = 20;
+      const TS_MAX = 30;                              // 行内缩略图边长（上限）
+      const TS_MIN = 20;                              // 压缩下限，再小就看不清了
 
       // 先量右侧倒计时宽度，避免缩略图压到它
       let cdReserve = 0;
@@ -547,37 +548,59 @@ export async function renderPoolListCard ({ currentName, currentPoolId = '', upN
         cx += w + 6;
       };
 
-      // UP 雀士：先把图片解析出来，一个都没有就不画标签
-      if (Array.isArray(p.upNames) && p.upNames.length) {
-        const charImgs = [];
+      // 先把图片全部解析出来（不画），再按可用宽度决定缩略图边长：
+      // 一行内 4 雀士 + 5 装扮时，固定 30px 会放不下最后一个装扮被 break 掉。
+      const charImgs = [];
+      if (Array.isArray(p.upNames)) {
         for (const nm of p.upNames) {
           const ip = findPersonImage(nm);
           if (!ip) continue;
           const img = await loadRes(ip).catch(() => null);
           if (img) charImgs.push(img);
         }
-        if (charImgs.length) {
-          drawLabel('UP');
-          for (const img of charImgs) {
-            if (cx + TS > hardMaxX) break;
-            drawThumb(ctx, img, cx, cy - TS / 2, TS, 8);
-            cx += TS + TGAP;
-          }
-          cx += 8;
-        }
       }
-
-      // UP 装扮：同样先解析，没有可用图片就整个跳过（不画「装扮」标签，也不留灰块）
-      if (Array.isArray(p.upDecorNames) && p.upDecorNames.length) {
-        const decorImgs = [];
+      const decorImgs = [];
+      if (Array.isArray(p.upDecorNames)) {
         for (const nm of p.upDecorNames) {
           const ip = findDecorationImage(nm, p.id);
           if (!ip) continue;
           const img = await loadRes(ip).catch(() => null);
           if (img) decorImgs.push(img);
         }
-        if (decorImgs.length) {
-          if (cx + 30 < hardMaxX) drawLabel('装扮');
+      }
+
+      // 标签宽度（与 drawLabel 一致：文字宽 + 6）
+      ctx.font = `bold 14px ${FONT.hei}`;
+      const upLabelW = charImgs.length ? ctx.measureText('UP').width + 6 : 0;
+      const decorLabelW = decorImgs.length ? ctx.measureText('装扮').width + 6 : 0;
+      const gapBetween = (charImgs.length && decorImgs.length) ? 8 : 0;
+
+      const nThumb = charImgs.length + decorImgs.length;
+      let TS = TS_MAX;
+      if (nThumb > 0) {
+        const fixed = upLabelW + decorLabelW + gapBetween;
+        const avail = hardMaxX - cx - fixed;
+        // nThumb 个缩略图 + (nThumb-1) 个间距 塞进 avail
+        const fit = Math.floor((avail - (nThumb - 1) * TGAP) / nThumb);
+        TS = Math.max(TS_MIN, Math.min(TS_MAX, fit));
+      }
+
+      if (charImgs.length) {
+        drawLabel('UP');
+        for (const img of charImgs) {
+          if (cx + TS > hardMaxX) break;
+          drawThumb(ctx, img, cx, cy - TS / 2, TS, 8);
+          cx += TS + TGAP;
+        }
+        cx += 8;
+      }
+
+      // UP 装扮：没有可用图片就整个跳过（不画「装扮」标签，也不留灰块）
+      if (decorImgs.length) {
+        const before = cx;
+        drawLabel('装扮');
+        // 标签都没画下（提前 return）时 cx 不变，此时不再画缩略图
+        if (cx > before) {
           for (const img of decorImgs) {
             if (cx + TS > hardMaxX) break;
             drawThumb(ctx, img, cx, cy - TS / 2, TS, 8);

@@ -1,6 +1,6 @@
 {
   "name": "Majsoul-Plugin",
-  "version": "7.2.9",
+  "version": "7.3.0",
   "description": "雀魂多功能插件",
   "type": "module",
   "main": "index.js",

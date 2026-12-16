@@ -39,6 +39,11 @@ export const FEATURE_CONFIG_DEFAULTS = {
   tenGachaJade: 1800,        // 十连辉玉价格
   faithNormalCost: 150,      // 信仰兑换普通雀士所需
   faithLimitedCost: 300,     // 信仰兑换限定雀士所需
+  // 限时活动：常驻雀士信仰兑换 8 折（每用户活动期内限 1 次；范围同命运初逢 = 2025-12-31 前常驻雀士）
+  // 时间为北京时间；留空或结束早于开始 = 活动关闭
+  faithDiscountStart: '2027-01-01 11:00', // 开始时间
+  faithDiscountEnd: '2027-01-13 04:59',   // 结束时间（只写到分钟时，该整分钟仍算活动内）
+  faithDiscountPercent: 80,               // 折扣百分比：8 折填 80（原价的 80%）
   halfHourTenPullLimit: 3,   // 每30分钟十连次数上限（防刷屏，0=不限制）
   halfHourSinglePullLimit: 3 // 每30分钟单抽次数上限（防刷屏，0=不限制）
 }

@@ -192,6 +192,17 @@ export default class PoolSchedule {
     }
     logger.mark(`[PoolSchedule] 卡池「${this.gachaCore.getPoolName(poolId)}」已自动开启` +
       (takenOver ? '并设为全局默认池' : '（已加入可用池，全局默认池保持不变）'));
+    // 手动「立即开启」/ 定时开启成功后清掉 start_at（保留 end_at，无结束时间则删排期），
+    // 否则池仍被 _isScheduleOpen 当作「未到开启时间」挡住，页面也继续显示待开启
+    try {
+      const row = stmt('get').get(poolId);
+      if (row?.start_at != null) {
+        if (row.end_at != null) stmt('clearStart').run(Date.now(), poolId);
+        else stmt('del').run(poolId);
+      }
+    } catch (error) {
+      logger.error('[PoolSchedule] 清理开启时间失败:', error);
+    }
     return { ok: true, takenOver };
   }
 

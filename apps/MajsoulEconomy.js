@@ -14,8 +14,9 @@ import { renderExchangeCard } from '../utils/ExchangeCard.js';
 import { renderSignCard } from '../utils/SignCard.js';
 import { renderWarehouseCard } from '../utils/WarehouseCard.js';
 import { renderMailCard } from '../utils/MailCard.js';
-import { getSetting } from '../utils/SettingsStore.js';
+import { getSetting, setSetting } from '../utils/SettingsStore.js';
 import { getFeatureConfigItem } from '../utils/Config.js';
+import { MINGYUN_EXCLUDED } from '../utils/MingyunPool.js';
 
 // 货币中文名 → key（设置货币命令用，长名优先）
 const SET_NAME_TO_KEY = {
@@ -27,6 +28,54 @@ const SET_NAME_TO_KEY = {
   '许愿石': 'wish',
   '信仰': 'faith'
 };
+
+// ===== 限时活动：常驻雀士信仰兑换 8 折（每用户活动期内限 1 次；范围同命运初逢） =====
+// 时间配置见 config/config.json：faithDiscountStart / faithDiscountEnd / faithDiscountPercent
+const FAITH_ONCE_PREFIX = 'faith8once:';
+
+/**
+ * 解析配置里的北京时间 'YYYY-MM-DD HH:mm[:ss]'（不带时区时按 UTC+8 处理）
+ * @param {string} input 时间文本
+ * @param {{endOfMinute?: boolean}} [opts] endOfMinute=true 且只写到分钟时，按该分钟的最后一秒算
+ * @returns {number} 毫秒时间戳；非法返回 NaN
+ */
+function parseFaithDiscountTime(input, { endOfMinute = false } = {}) {
+  if (!input) return NaN;
+  let s = String(input).trim().replace(' ', 'T');
+  if (!s) return NaN;
+  const hasSec = /T\d{2}:\d{2}:\d{2}/.test(s);
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(s);
+  if (!hasSec) s += ':00';
+  if (!hasTz) s += '+08:00';
+  const ms = Date.parse(s);
+  if (!Number.isFinite(ms)) return NaN;
+  return endOfMinute && !hasSec ? ms + 59999 : ms;
+}
+
+/**
+ * 读取限时折扣状态
+ * @param {number} [now] 当前时间戳（毫秒）
+ * @returns {{active:boolean,start:number,end:number,percent:number,key:string}|null}
+ *          null 表示活动配置无效/未开启（始终原价）
+ */
+export function getFaithDiscountStatus(now = Date.now()) {
+  const start = parseFaithDiscountTime(getFeatureConfigItem('faithDiscountStart'));
+  const end = parseFaithDiscountTime(getFeatureConfigItem('faithDiscountEnd'), { endOfMinute: true });
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  const rawPercent = Number(getFeatureConfigItem('faithDiscountPercent'));
+  const percent = Number.isFinite(rawPercent) && rawPercent > 0 ? Math.min(100, rawPercent) : 80;
+  return { active: now >= start && now <= end, start, end, percent, key: String(start) };
+}
+
+/** 该用户在本次活动期（以开始时间区分期次）是否已用过折扣 */
+export function hasUsedFaithDiscount(userId, key) {
+  return getSetting(`${FAITH_ONCE_PREFIX}${key}:${userId}`) === '1';
+}
+
+/** 标记该用户本次活动的折扣已使用 */
+export function markFaithDiscountUsed(userId, key) {
+  setSetting(`${FAITH_ONCE_PREFIX}${key}:${userId}`, '1');
+}
 
 export class MajsoulEconomy extends plugin {
     constructor() {
@@ -249,9 +298,10 @@ export class MajsoulEconomy extends plugin {
         const userAvatar = this._avatarUrl(e);
 
         // 收集当前开放池的雀士名单
+        let pool = null;
         let openNames = [];
         try {
-            const pool = await this.gachaCore.gachaLoader();
+            pool = await this.gachaCore.gachaLoader();
             // 常驻开放：竹林之路 + 樱花之路
             openNames.push(...(pool.male || []), ...(pool.female || []));
             // 活跃自定义UP池（贵人/限时UP）的UP雀士
@@ -275,13 +325,24 @@ export class MajsoulEconomy extends plugin {
             return true;
         }
         openNames = [...new Set(openNames)];
+        // 常驻雀士 = 竹林之路 + 樱花之路名单（联动池/贵人UP池不算常驻）
+        const permanentNames = new Set([...(pool?.male || []), ...(pool?.female || [])]);
+        // 限时 8 折范围与「命运初逢」一致：2025-12-31 前已加入常驻的雀士（不含 2026 年新增的 6 位）
+        const discountRoster = new Set([...permanentNames].filter(n => !MINGYUN_EXCLUDED.includes(n)));
 
         // 立绘是否存在 == 该雀士名是否有效（找不到图就是名字写错了/不存在）
         const portraitPath = await this.collectionMgr.getCharacterPortrait(name).catch(() => null);
         const isLimited = await this.collectionMgr.isLimitedCharacter(name);
-        const cost = isLimited
+        const baseCost = isLimited
             ? Math.max(1, Number(getFeatureConfigItem('faithLimitedCost')) || 300)
             : Math.max(1, Number(getFeatureConfigItem('faithNormalCost')) || 150);
+        // 限时 8 折：活动时间内 + 命运初逢范围内雀士 + 该用户尚未用过本次折扣
+        const discount = getFaithDiscountStatus();
+        const discountApplies = !!(discount && discount.active && !isLimited &&
+            discountRoster.has(name) && !hasUsedFaithDiscount(e.user_id, discount.key));
+        const cost = discountApplies
+            ? Math.max(1, Math.round(baseCost * discount.percent / 100))
+            : baseCost;
 
         // ① 雀士名不匹配：只在头像位置显示「雀士未找到」
         if (!portraitPath) {
@@ -361,6 +422,13 @@ export class MajsoulEconomy extends plugin {
                 await e.reply(`信仰不足（需要 ${cost}，当前 ${spendResult.wallet.faith}）。\n每次寻觅可获得 1 点信仰，继续寻觅攒攒吧~`, true);
             }
             return true;
+        }
+        if (discountApplies) {
+            try {
+                markFaithDiscountUsed(e.user_id, discount.key);
+            } catch (error) {
+                logger.error('[雀魂经济] 记录信仰折扣使用失败:', error);
+            }
         }
 
         // 兑换的雀士入图鉴（必为新获得：已拥有在上面拦截）
@@ -583,4 +651,3 @@ export class MajsoulEconomy extends plugin {
         return true;
     }
 }
-

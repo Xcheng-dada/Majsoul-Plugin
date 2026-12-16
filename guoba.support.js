@@ -215,6 +215,35 @@ export function supportGuoba () {
           }
         },
         {
+          field: 'faithDiscountStart',
+          label: '常驻雀士兑换折扣开始',
+          bottomHelpMessage: '限时活动：北京时间，格式 2027-01-01 11:00；留空或与结束时间填错则活动关闭',
+          component: 'Input',
+          componentProps: {
+            placeholder: '2027-01-01 11:00'
+          }
+        },
+        {
+          field: 'faithDiscountEnd',
+          label: '常驻雀士兑换折扣结束',
+          bottomHelpMessage: '限时活动结束时间（北京时间），格式 2027-01-13 04:59；只写到分钟时该整分钟仍算活动内',
+          component: 'Input',
+          componentProps: {
+            placeholder: '2027-01-13 04:59'
+          }
+        },
+        {
+          field: 'faithDiscountPercent',
+          label: '常驻雀士兑换折扣（%）',
+          bottomHelpMessage: '活动期间常驻雀士兑换价为原价的百分比：8 折填 80（默认 80）；每人活动期内限用 1 次；折扣范围为 2025-12-31 前常驻雀士（同命运初逢，不含 2026 年新增）',
+          component: 'InputNumber',
+          componentProps: {
+            min: 1,
+            max: 100,
+            placeholder: '80'
+          }
+        },
+        {
           field: 'subscribeInterval4',
           label: '四麻订阅检查间隔（分钟）',
           bottomHelpMessage: '订阅播报每多久检查一次四麻新对局，默认 3 分钟',

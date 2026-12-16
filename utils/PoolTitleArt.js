@@ -33,6 +33,11 @@ const TITLE_ART = [
   ['樱花之路', 'pool_sakura_changzhu.png'],
   ['竹林之路', 'pool_zhulin_changzhu.png'],
 
+  // ---- 命运初逢（新常规池系列：普通 / 樱花版 / 竹林版）----
+  ['樱花 命运初逢', 'pool_sakura_mingyun.png'],
+  ['竹林 命运初逢', 'pool_zhulin_mingyun.png'],
+  ['命运初逢', 'pool_mingyun.png'],
+
   // ---- 樱花系列（带罗马数字的优先）----
   ['樱花烂漫Ⅳ', 'pool_sakura_lanman4.png'],
   ['樱花烂漫Ⅲ', 'pool_sakura_lanman3.png'],
@@ -44,6 +49,8 @@ const TITLE_ART = [
   ['金秋魅影Ⅱ', 'pool_sakura_moying2.png'],
   ['金秋魅影Ⅰ', 'pool_sakura_moying1.png'],
   ['金秋魅影', 'pool_sakura_moying.png'],
+  ['冬日魅影Ⅳ', 'pool_sakura_dongri4.png'],
+  ['冬日魅影Ⅲ', 'pool_sakura_dongri3.png'],
   ['冬日魅影Ⅱ', 'pool_sakura_dongri2.png'],
   ['冬日魅影Ⅰ', 'pool_sakura_dongri1.png'],
   ['冬日魅影', 'pool_sakura_dongri.png'],

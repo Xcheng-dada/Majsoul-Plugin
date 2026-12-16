@@ -3,8 +3,19 @@ import fs from 'fs/promises';
 import path from 'path';
 import sharp from 'sharp';
 import { fileURLToPath } from 'url';
-import { getSetting, setSetting, getSettingsByPrefix } from './SettingsStore.js';
+import { getSetting, setSetting, delSetting, getSettingsByPrefix } from './SettingsStore.js';
 import { getDatabase } from './MajsoulDatabase.js';
+import {
+    MINGYUN_POOLS,
+    MINGYUN_END_AT,
+    MINGYUN_PITY,
+    MINGYUN_MAX_PULLS,
+    isMingyunPool,
+    mingyunLockKey,
+    mingyunPityKey,
+    mingyunPullsKey,
+    mingyunRoster
+} from './MingyunPool.js';
 
 // 物品类型常量定义 (提升到类级别，全局可用)
 export const ITEM_TYPE = {
@@ -173,6 +184,8 @@ export default class GachaCore {
     // 计划池门控：自定义UP池在排期窗口外、联动池未开放时视为不存在（个人残留选择会自动回退）
     async poolExists(poolId) {
         if (poolId === 'male' || poolId === 'female') return true;
+        // 命运初逢：限时开放（结束时间后视为不存在）
+        if (isMingyunPool(poolId)) return Date.now() < MINGYUN_END_AT;
         const data = await this.gachaLoader();
         if (typeof poolId === 'string' && poolId.startsWith('custom:')) {
             if (!data[poolId]) return false;
@@ -197,7 +210,10 @@ export default class GachaCore {
             try {
                 const userPick = getSetting(`userpool:${groupId}:${userId}`);
                 if (userPick && await this.poolExists(userPick)) {
-                    return userPick;
+                    // 命运初逢：个人已抽满 50 次（卡池关闭）时忽略残留选择
+                    if (!(isMingyunPool(userPick) && this._isMingyunClosed(userId))) {
+                        return userPick;
+                    }
                 }
             } catch (error) {
                 logger.error(`[GachaCore] 读取用户卡池选择失败:`, error);
@@ -209,6 +225,10 @@ export default class GachaCore {
             if (globalPool) {
                 if (globalPool === 'male' || globalPool === 'female') {
                     return globalPool;
+                }
+                if (isMingyunPool(globalPool)) {
+                    // 命运初逢：已抽满 50 次（卡池关闭）的玩家回退默认樱花之路
+                    return this._isMingyunClosed(userId) ? 'female' : globalPool;
                 }
                 if (await this.poolExists(globalPool)) {
                     if (!String(globalPool).startsWith('custom:')) {
@@ -223,8 +243,19 @@ export default class GachaCore {
         return 'female';
     }
 
+    // 命运初逢：按 QQ 账号累计的寻觅次数是否已达 50 次（达到后该玩家卡池立即关闭）
+    _isMingyunClosed(userId) {
+        if (userId == null) return false;
+        try {
+            const pulls = Math.max(0, Math.floor(Number(getSetting(mingyunPullsKey(userId))) || 0));
+            return pulls >= MINGYUN_MAX_PULLS;
+        } catch {
+            return false;
+        }
+    }
+
     // 主抽卡函数
-    async runGacha(groupId, times = 10, userId = null) {
+    async runGacha(groupId, times = 10, userId = null, options = {}) {
         // 检查抽卡开关状态
         const isEnabled = await this.getGachaStatus(groupId);
         if (!isEnabled) {
@@ -232,7 +263,41 @@ export default class GachaCore {
         }
 
         const pool = await this.gachaLoader();
-        const poolName = await this.resolveUserPool(groupId, userId);
+        // options.poolName：调用方已解析好的池（_doGacha 按它算折扣/校验十连）；否则现场解析
+        const poolName = (options.poolName && await this.poolExists(options.poolName))
+            ? options.poolName
+            : await this.resolveUserPool(groupId, userId);
+
+        // ---- 命运初逢：仅可十连 + 50 抽保底（必得 1 位未拥有的雀士）----
+        const mingyun = isMingyunPool(poolName);
+        if (mingyun && times !== 10) {
+            throw new Error('「命运初逢」仅可十连寻觅');
+        }
+        // 命运初逢：个人累计抽满 50 次后卡池立即关闭，不能再抽
+        if (mingyun && userId != null) {
+            let done = 0;
+            try {
+                done = Math.max(0, Math.floor(Number(getSetting(mingyunPullsKey(userId))) || 0));
+            } catch {}
+            if (done >= MINGYUN_MAX_PULLS || done + times > MINGYUN_MAX_PULLS) {
+                throw new Error('「命运初逢」已抽满 50 次，卡池已关闭');
+            }
+        }
+        // 保底候选名单需要角色文件名映射（正常由 singlePull 惰性构建，这里提前确保，避免异常顺序下空映射）
+        if (mingyun && this.characterFileMap.size === 0) {
+            await this._buildCharacterFileMap();
+        }
+        const mingyunNames = mingyun ? mingyunRoster(pool, poolName) : [];
+        // owned：开抽前已拥有的雀士集合（_doGacha 传入，用于判定「未拥有」）；newlyOwned：本次十连刚获得的
+        const owned = options.owned instanceof Set ? options.owned : null;
+        const newlyOwned = new Set();
+        const pityEnabled = mingyun && !!owned && userId != null;
+        let pity = 0;
+        if (pityEnabled) {
+            try {
+                pity = Math.max(0, Math.floor(Number(getSetting(mingyunPityKey(userId))) || 0));
+            } catch {}
+        }
 
         // 执行抽卡
         const result = [];
@@ -242,6 +307,33 @@ export default class GachaCore {
 
         for (let i = 0; i < times; i++) {
             const singleResult = await this.singlePull(pool, poolName);
+
+            // 命运初逢保底：第 50 抽若仍不是「未拥有的雀士」，强制替换为路线名单里未拥有的雀士
+            if (mingyun) {
+                if (singleResult[0] === ITEM_TYPE.CHARACTER) {
+                    const pulledName = path.parse(singleResult[1]).name;
+                    if (mingyunNames.includes(pulledName) && !newlyOwned.has(pulledName) && !(owned && owned.has(pulledName))) {
+                        newlyOwned.add(pulledName);
+                        pity = 0;
+                    } else if (pityEnabled) {
+                        pity += 1;
+                    }
+                } else if (pityEnabled) {
+                    pity += 1;
+                }
+                if (pityEnabled && pity >= MINGYUN_PITY) {
+                    const candidates = mingyunNames.filter(name =>
+                        !newlyOwned.has(name) && !(owned && owned.has(name)) && this.characterFileMap.has(name));
+                    if (candidates.length > 0) {
+                        const pick = candidates[Math.floor(Math.random() * candidates.length)];
+                        singleResult[0] = ITEM_TYPE.CHARACTER;
+                        singleResult[1] = this.characterFileMap.get(pick);
+                        newlyOwned.add(pick);
+                        pity = 0;
+                        hasGuaranteed = true;
+                    }
+                }
+            }
 
             // 十连保底机制：仅十连时生效，如果前9抽都是普通礼物且第10抽也是蓝礼物，强制出紫
             if (times === 10 && i === times - 1 && purpleFlag === times - 1 && singleResult[0] === ITEM_TYPE.GIFT_BLUE) {
@@ -273,6 +365,28 @@ export default class GachaCore {
             }
         }
 
+        // 命运初逢：首次开抽后锁定路线；保存保底进度
+        if (mingyun && userId != null) {
+            try {
+                if (!getSetting(mingyunLockKey(userId))) {
+                    setSetting(mingyunLockKey(userId), poolName);
+                }
+            } catch {}
+            if (pityEnabled) {
+                try {
+                    setSetting(mingyunPityKey(userId), String(pity));
+                } catch {}
+            }
+            // 记录累计寻觅次数；抽满 50 次后立即关闭本卡池（清掉个人当前池选择，回退默认/全局池）
+            try {
+                const pulls = Math.max(0, Math.floor(Number(getSetting(mingyunPullsKey(userId))) || 0)) + times;
+                setSetting(mingyunPullsKey(userId), String(pulls));
+                if (pulls >= MINGYUN_MAX_PULLS) {
+                    delSetting(`userpool:${groupId}:${userId}`);
+                }
+            } catch {}
+        }
+
         // 4. 拼接图片并返回结果
         const imageBase64 = await this.concatImages(result, poolName);
         return {
@@ -292,15 +406,15 @@ export default class GachaCore {
 
         // 1. 池名解析：支持联动池变体（<主题池ID>|<female|male>，如 doupin|female）
         let variantBase = null; // 联动池变体的挂靠性别池
-        let actualPoolName = pool[poolName] ? poolName : null;
-        if (!pool[poolName] && typeof poolName === 'string' && poolName.includes('|')) {
+        let actualPoolName = isMingyunPool(poolName) ? poolName : (pool[poolName] ? poolName : null);
+        if (!pool[poolName] && !isMingyunPool(poolName) && typeof poolName === 'string' && poolName.includes('|')) {
             const [themeId, gender] = poolName.split('|');
             if (pool[themeId] && (gender === 'female' || gender === 'male')) {
                 actualPoolName = themeId;
                 variantBase = gender;
             }
         }
-        const upPool = actualPoolName
+        const upPool = (actualPoolName && pool[actualPoolName])
             ? pool[actualPoolName].map(name => this.characterFileMap.get(name)).filter(Boolean)
             : [];
 
@@ -341,7 +455,12 @@ export default class GachaCore {
             // 性别池（竹林之路/樱花之路）为 100% 池内名单；名单为空或无效池时本次按礼物处理（不合并樱花竹林兜底）
             // 联动池变体（<主题池>|female/male）与自定义UP池未命中UP时，从挂靠的竹林/樱花名单抽，名单为空同样按礼物处理
             let rolePool = null;
-            if (upPool.length > 0) {
+            if (isMingyunPool(actualPoolName)) {
+                // 命运初逢：按所选路线的名单等概率出（剔除 2026 年新增的常驻雀士）
+                rolePool = mingyunRoster(pool, actualPoolName)
+                    .map(name => this.characterFileMap.get(name))
+                    .filter(Boolean);
+            } else if (upPool.length > 0) {
                 if (actualPoolName === 'male' || actualPoolName === 'female') {
                     rolePool = upPool;
                 } else {
@@ -560,6 +679,11 @@ export default class GachaCore {
             '葬送的芙莉莲': 'fulilian'
         };
         // 处理包含关键词的情况
+        if (name.includes('命运初逢')) {
+            if (name.includes('竹林')) return 'mingyun_male';
+            if (name.includes('樱花')) return 'mingyun_female';
+            return null;
+        }
         if (name.includes('竹林')) return 'male';
         if (name.includes('樱花')) return 'female';
         if (name.includes('辉夜')) return 'huiye';
@@ -581,6 +705,7 @@ export default class GachaCore {
 
     // 根据卡池ID获取名称（自定义UP池ID为 custom:<池名>）
     getPoolName(id) {
+        if (isMingyunPool(id)) return MINGYUN_POOLS[id].title;
         if (typeof id === 'string' && id.startsWith('custom:')) {
             return id.slice('custom:'.length);
         }
@@ -610,6 +735,7 @@ export default class GachaCore {
     // 否则追加挂靠后缀（如：斗牌传说（竹林特别寻觅）、赤影骁歌（樱花特别寻觅））；
     // 普通UP池不加后缀，直接显示池名
     async getPoolDisplayTitle(poolId) {
+        if (isMingyunPool(poolId)) return MINGYUN_POOLS[poolId].title;
         if (typeof poolId === 'string' && poolId.startsWith('custom:')) {
             const name = poolId.slice('custom:'.length);
             if (/樱花|竹林/.test(name)) {
@@ -645,6 +771,12 @@ export default class GachaCore {
             { id: 'male', name: '竹林之路' },
             { id: 'female', name: '樱花之路' }
         ];
+        // 命运初逢：活动期间开放（樱花 / 竹林两条路线，仅可十连、8 折、50 抽保底）
+        if (Date.now() < MINGYUN_END_AT) {
+            for (const [id, info] of Object.entries(MINGYUN_POOLS)) {
+                pools.push({ id, name: info.title });
+            }
+        }
         // 自定义UP池（贵人/限时UP，带挂靠标注）：排期窗口外的（未到开启时间/已过期）不显示
         // includePending=true 时（主人视图）把「尚未到开启时间」的池也列出，并标记 pending
         const custom = await this.customPoolLoader();

@@ -13,6 +13,17 @@ import { renderPoolListCard, renderPoolScheduleCard } from '../utils/PoolListCar
 import { CURRENCY_ICONS } from '../utils/CurrencyCard.js';
 import { getFeatureConfigItem } from '../utils/Config.js';
 import { getSetting, setSetting, delSetting, getSettingsByPrefix } from '../utils/SettingsStore.js';
+import {
+    MINGYUN_POOLS,
+    MINGYUN_END_AT,
+    MINGYUN_DISCOUNT,
+    MINGYUN_PITY,
+    MINGYUN_MAX_PULLS,
+    isMingyunPool,
+    mingyunPoolId,
+    mingyunLockKey,
+    mingyunPullsKey
+} from '../utils/MingyunPool.js';
 
 export class MajsoulGacha extends plugin {
     constructor() {
@@ -38,6 +49,11 @@ export class MajsoulGacha extends plugin {
                 {
                     reg: '^#?(切换|使用)樱花(之路)?$',
                     fnc: 'selectFemalePool'
+                },
+                // 命运初逢（限时活动池）：选路线（樱花/竹林），开始寻觅后路线锁定不可更改
+                {
+                    reg: '^#?(?:切换|使用)?命运初逢(?:\\s*(樱花|竹林))?$',
+                    fnc: 'selectMingyunPool'
                 },
                 {
                     reg: '^#?切换卡池\\s+(.+)$',
@@ -190,7 +206,31 @@ export class MajsoulGacha extends plugin {
         }
 
         const singleJade = Math.max(1, Number(getFeatureConfigItem('singleGachaJade')) || 200);
-        const tenJade = Math.max(1, Number(getFeatureConfigItem('tenGachaJade')) || 1800);
+        const tenJadeBase = Math.max(1, Number(getFeatureConfigItem('tenGachaJade')) || 1800);
+        // 命运初逢：仅可十连（8 折）；单抽直接在扣费前拦截
+        let currentPool = null;
+        try {
+            currentPool = await this.gachaCore.resolveUserPool(e.group_id, e.user_id);
+        } catch {}
+        const isMingyun = isMingyunPool(currentPool);
+        if (isMingyun && times === 1) {
+            await e.reply('「命运初逢」仅可十连寻觅，请发送 #雀魂十连（十连享 8 折）', true);
+            return;
+        }
+        // 命运初逢：个人累计抽满 50 次后卡池立即关闭，无法再抽
+        let mingyunPullsBefore = 0;
+        if (isMingyun) {
+            try {
+                mingyunPullsBefore = Math.max(0, Math.floor(Number(getSetting(mingyunPullsKey(e.user_id))) || 0));
+            } catch {}
+            if (mingyunPullsBefore >= MINGYUN_MAX_PULLS || mingyunPullsBefore + times > MINGYUN_MAX_PULLS) {
+                await e.reply(`「命运初逢」已抽满 ${MINGYUN_MAX_PULLS} 次，本卡池已关闭，无法再进入`, true);
+                return;
+            }
+        }
+        const tenJade = isMingyun
+            ? Math.max(1, Math.round(tenJadeBase * MINGYUN_DISCOUNT))
+            : tenJadeBase;
 
         // 扣费：卷轴优先于辉玉；十连时单张寻觅卷轴不可用（需十连寻觅卷轴）
         let cost = null;
@@ -232,7 +272,16 @@ export class MajsoulGacha extends plugin {
 
         try {
             // 只需 results / hasGuaranteed / poolName；结果图由 renderGachaResultCard 重新合成
-            const { results, hasGuaranteed, poolName } = await this.gachaCore.runGacha(e.group_id, times, e.user_id);
+            // 命运初逢需传「已拥有雀士」集合用于 50 抽保底判定
+            let ownedSet = null;
+            if (isMingyun) {
+                const coll = await this.collection.get(e.user_id);
+                ownedSet = new Set(Object.keys(coll?.characters || {}));
+            }
+            const { results, hasGuaranteed, poolName } = await this.gachaCore.runGacha(e.group_id, times, e.user_id, {
+                poolName: currentPool || undefined,
+                owned: ownedSet || undefined
+            });
 
             // 处理结果：礼物直接转粉尘；装扮/雀士首入图鉴、重复转石/许愿石
             const gains = { jade: 0, ticket: 0, ticket10: 0, dust: 0, stone: 0, wish: 0, faith: times };
@@ -347,6 +396,10 @@ export class MajsoulGacha extends plugin {
             });
             // 不引用回复（quote=false）：结果图直接发出
             await e.reply(segment.image(image), false);
+            // 命运初逢：本次抽满 50 次后立即关闭（卡池已自动从个人选择中移除）
+            if (isMingyun && mingyunPullsBefore + times >= MINGYUN_MAX_PULLS) {
+                await e.reply(`命运初逢已抽满 ${MINGYUN_MAX_PULLS} 次，本卡池已立即关闭，已自动回到默认卡池，无法再进入命运初逢`, true);
+            }
 
         } catch (error) {
             logger.error('[雀魂抽卡] 抽卡失败:', error);
@@ -438,12 +491,23 @@ export class MajsoulGacha extends plugin {
             const poolList = await this.gachaCore.getAvailablePools(isMaster);
             const pools = [];
             const seen = new Set();
+            // 命运初逢：个人已抽满 50 次（卡池已关闭）时不再列出
+            let mingyunClosed = false;
+            try {
+                mingyunClosed = Math.max(0, Math.floor(Number(getSetting(mingyunPullsKey(e.user_id))) || 0)) >= MINGYUN_MAX_PULLS;
+            } catch {}
             for (const p of poolList) {
+                if (mingyunClosed && isMingyunPool(p.id)) continue;
                 const name = p.id.includes('|') ? p.name : p.name.replace(/（[^）]*）/, '');
                 if (seen.has(name)) continue;
                 seen.add(name);
                 const st = (p.id !== 'male' && p.id !== 'female')
-                    ? await this._poolScheduleState(p.id)
+                    ? (isMingyunPool(p.id)
+                        ? (() => {
+                            const ms = MINGYUN_END_AT - Date.now();
+                            return ms > 0 ? { state: 'open', text: this._formatDuration(ms) } : { state: 'none', text: '' };
+                        })()
+                        : await this._poolScheduleState(p.id))
                     : { state: 'none', text: '' };
                 // 未开启的池（仅主人可见）不显示「剩余时间」，用「X后开启」文字
                 const isPending = p.pending || st.state === 'pending';
@@ -492,7 +556,7 @@ export class MajsoulGacha extends plugin {
                 nickname: (e.member?.card || e.member?.nickname || e.sender?.card || e.sender?.nickname || '雀魂玩家')
                     .toString().trim().slice(0, 16),
                 avatar: `https://q1.qlogo.cn/g?b=qq&nk=${String(e.user_id).replace(/[^\d]/g, '')}&s=640`,
-                footer: '切换：切换竹林 / 切换樱花 / 切换卡池 <池名> / 重置卡池'
+                footer: '切换：切换竹林 / 切换樱花 / 切换卡池 <池名> / 切换命运初逢 樱花|竹林 / 重置卡池'
             });
             await e.reply(segment.image(image), false);
         } catch (error) {
@@ -615,6 +679,26 @@ export class MajsoulGacha extends plugin {
             await e.reply('此功能仅限群聊使用');
             return false;
         }
+        // 命运初逢：已开始寻觅后路线锁定，不能再切到另一条路线
+        if (isMingyunPool(poolId)) {
+            try {
+                const done = Math.max(0, Math.floor(Number(getSetting(mingyunPullsKey(e.user_id))) || 0));
+                if (done >= MINGYUN_MAX_PULLS) {
+                    await e.reply(`命运初逢已抽满 ${MINGYUN_MAX_PULLS} 次，本卡池已关闭，无法再进入`, true);
+                    return false;
+                }
+                const locked = getSetting(mingyunLockKey(e.user_id));
+                if (locked && locked !== poolId) {
+                    const lkInfo = MINGYUN_POOLS[locked];
+                    const wantInfo = MINGYUN_POOLS[poolId];
+                    await e.reply(
+                        `命运初逢已开始寻觅，路线已锁定为「${lkInfo?.officialName || locked}」，无法更改为「${wantInfo?.officialName || poolId}」`,
+                        true
+                    );
+                    return false;
+                }
+            } catch {}
+        }
         try {
             setSetting(`userpool:${e.group_id}:${e.user_id}`, poolId);
             return true;
@@ -641,6 +725,50 @@ export class MajsoulGacha extends plugin {
         return true;
     }
 
+    // #切换命运初逢 [樱花|竹林]（无路线时回显当前路线与规则）
+    async selectMingyunPool(e) {
+        if (!e.group_id) {
+            await e.reply('此功能仅限群聊使用');
+            return true;
+        }
+        const match = e.msg.match(/^#?(?:切换|使用)?命运初逢(?:\s*(樱花|竹林))?$/);
+        const label = match?.[1];
+        if (!label) {
+            let cur = null;
+            try {
+                cur = await this.gachaCore.resolveUserPool(e.group_id, e.user_id);
+            } catch {}
+            let locked = null;
+            try {
+                locked = getSetting(mingyunLockKey(e.user_id));
+            } catch {}
+            let done = 0;
+            try {
+                done = Math.max(0, Math.floor(Number(getSetting(mingyunPullsKey(e.user_id))) || 0));
+            } catch {}
+            const closed = done >= MINGYUN_MAX_PULLS;
+            const curText = isMingyunPool(cur) ? MINGYUN_POOLS[cur].officialName : (closed ? '已关闭' : '未选择');
+            const lockedText = locked && isMingyunPool(locked) ? MINGYUN_POOLS[locked].officialName : '';
+            const lines = [`「命运初逢」当前路线：${curText}${lockedText ? `（已锁定：${lockedText}，开始寻觅后不可更改）` : ''}`];
+            lines.push(`已寻觅：${done}/${MINGYUN_MAX_PULLS} 次${closed ? '（已抽满，卡池已关闭）' : ''}`);
+            if (Date.now() < MINGYUN_END_AT) lines.push(`剩余时间：${this._formatDuration(MINGYUN_END_AT - Date.now())}`);
+            lines.push('规则：仅可十连寻觅（不能单抽），享 8 折；至多 50 次必定获得 1 位未拥有的雀士');
+            lines.push(`抽满 ${MINGYUN_MAX_PULLS} 次后卡池立即关闭，无法再进入命运初逢`);
+            lines.push('切换路线：#切换命运初逢 樱花 / #切换命运初逢 竹林（开始寻觅后锁定）');
+            await e.reply(lines.join('\n'), true);
+            return true;
+        }
+        const poolId = mingyunPoolId(label);
+        if (await this._setUserPool(e, poolId)) {
+            const info = MINGYUN_POOLS[poolId];
+            await e.reply(
+                `已切换到「${info.officialName}」\n仅可十连寻觅（不能单抽）· 8 折 · 至多 ${MINGYUN_PITY} 次必得 1 位未拥有的雀士\n抽满 ${MINGYUN_MAX_PULLS} 次后卡池立即关闭\n开始寻觅后路线将锁定，无法再更改`,
+                true
+            );
+        }
+        return true;
+    }
+
     // #切换卡池 <池名>（自定义UP池或已开启联动的樱花/竹林特别寻觅）
     async selectCustomPool(e) {
         if (!e.group_id) {
@@ -650,6 +778,20 @@ export class MajsoulGacha extends plugin {
         const match = e.msg.match(/^#?切换卡池\s+(.+)$/);
         const tokens = match?.[1]?.trim().split(/[\s,，、]+/).filter(Boolean) || [];
         const name = tokens[0];
+        // 命运初逢：#切换卡池 命运初逢-樱花 / #切换卡池 命运初逢 竹林
+        if (name && name.includes('命运初逢')) {
+            const routeToken = tokens.slice(1).find(t => /樱花|竹林/.test(t)) || name;
+            const poolId = mingyunPoolId(routeToken);
+            if (!poolId) {
+                await e.reply('请指定命运初逢的路线：#切换命运初逢 樱花 或 #切换命运初逢 竹林', true);
+                return true;
+            }
+            if (await this._setUserPool(e, poolId)) {
+                const info = MINGYUN_POOLS[poolId];
+                await e.reply(`已切换到「${info.officialName}」\n仅可十连寻觅（不能单抽）· 8 折 · 至多 ${MINGYUN_PITY} 次必得 1 位未拥有的雀士\n抽满 ${MINGYUN_MAX_PULLS} 次后卡池立即关闭`, true);
+            }
+            return true;
+        }
         let custom = null;
         try {
             custom = await this.gachaCore.customPoolLoader();
@@ -1080,7 +1222,16 @@ export class MajsoulGacha extends plugin {
         }
         const now = Date.now();
         const items = [];
+        let custom = {};
+        try { custom = (await this.gachaCore.customPoolLoader()) || {}; } catch {}
         for (const r of rows) {
+            const isCustom = String(r.poolId).startsWith('custom:');
+            const customName = isCustom ? String(r.poolId).slice('custom:'.length) : '';
+            // 已不存在的自定义UP池（例如通过配置页删掉的）：排期是残留数据，直接清掉不显示
+            if (isCustom && !custom[customName]) {
+                await this.poolSchedule.remove(r.poolId);
+                continue;
+            }
             const baseName = this.gachaCore.getPoolName(r.poolId);
             let status = 'open';
             // 联动池可能已被手动提前开启（#开启联动 立即生效），排期状态需反映真实开放状态
@@ -1099,6 +1250,14 @@ export class MajsoulGacha extends plugin {
                     ? `已手动开启 · ${endPart}`
                     : endPart);
 
+            // 自定义UP池：单池（挂靠樱花或竹林，不拆双变体）；名称口径与 #查看卡池 一致
+            if (isCustom) {
+                const info = custom[customName] || {};
+                const base = info.base === 'male' ? '竹林' : '樱花';
+                const tag = Number(info.upRate) === 20 ? '贵人' : 'UP';
+                items.push({ name: `${baseName}（${base}·${tag}）`, status, timeText });
+                continue;
+            }
             // 联动池与 getAvailablePools 口径一致：名里已含「樱花/竹林」的只出一行，
             // 否则拆成「樱花特别寻觅」「竹林特别寻觅」两个变体（同一排期，两行）
             if (/樱花/.test(baseName)) {

@@ -15,6 +15,9 @@
   "tenGachaJade": 1800,
   "faithNormalCost": 150,
   "faithLimitedCost": 300,
+  "faithDiscountStart": "2027-01-01 11:00",
+  "faithDiscountEnd": "2027-01-13 04:59",
+  "faithDiscountPercent": 80,
   "halfHourTenPullLimit": 3,
   "halfHourSinglePullLimit": 3
 }
