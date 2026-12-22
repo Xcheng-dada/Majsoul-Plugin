@@ -2,7 +2,7 @@
 import { fileURLToPath, pathToFileURL } from 'url';
 import { dirname, join } from 'path';
 
-import { MajsoulGacha } from './apps/MajsoulGacha.js';
+import { MajsoulGacha, MINGYUN_COMMAND } from './apps/MajsoulGacha.js';
 import { MajsoulEconomy } from './apps/MajsoulEconomy.js';
 import { MajsoulUser } from './apps/MajsoulUser.js';
 import { MajsoulSubscribe } from './apps/MajsoulSubscribe.js';
@@ -73,6 +73,11 @@ export class majsoul extends plugin {
         },
         {
           reg: '^#?(切换|使用)樱花(之路)?$',
+          fnc: 'majsoulGacha',
+          permission: 'group'
+        },
+        {
+          reg: MINGYUN_COMMAND,
           fnc: 'majsoulGacha',
           permission: 'group'
         },

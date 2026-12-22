@@ -19,11 +19,14 @@ import {
     MINGYUN_DISCOUNT,
     MINGYUN_PITY,
     MINGYUN_MAX_PULLS,
+    getMingyunStatus,
     isMingyunPool,
     mingyunPoolId,
     mingyunLockKey,
     mingyunPullsKey
 } from '../utils/MingyunPool.js';
+
+export const MINGYUN_COMMAND = /^#?(?:切换|使用)?命运初逢(?:\s*(樱花|竹林))?$/;
 
 export class MajsoulGacha extends plugin {
     constructor() {
@@ -52,7 +55,7 @@ export class MajsoulGacha extends plugin {
                 },
                 // 命运初逢（限时活动池）：选路线（樱花/竹林），开始寻觅后路线锁定不可更改
                 {
-                    reg: '^#?(?:切换|使用)?命运初逢(?:\\s*(樱花|竹林))?$',
+                    reg: MINGYUN_COMMAND,
                     fnc: 'selectMingyunPool'
                 },
                 {
@@ -556,7 +559,9 @@ export class MajsoulGacha extends plugin {
                 nickname: (e.member?.card || e.member?.nickname || e.sender?.card || e.sender?.nickname || '雀魂玩家')
                     .toString().trim().slice(0, 16),
                 avatar: `https://q1.qlogo.cn/g?b=qq&nk=${String(e.user_id).replace(/[^\d]/g, '')}&s=640`,
-                footer: '切换：切换竹林 / 切换樱花 / 切换卡池 <池名> / 切换命运初逢 樱花|竹林 / 重置卡池'
+                footer: '切换：切换竹林 / 切换樱花 / 切换卡池 <池名>'
+                    + (pools.some(p => isMingyunPool(p.id)) ? ' / 切换命运初逢 樱花|竹林' : '')
+                    + ' / 重置卡池'
             });
             await e.reply(segment.image(image), false);
         } catch (error) {
@@ -681,6 +686,11 @@ export class MajsoulGacha extends plugin {
         }
         // 命运初逢：已开始寻觅后路线锁定，不能再切到另一条路线
         if (isMingyunPool(poolId)) {
+            const status = getMingyunStatus();
+            if (!status.open) {
+                await e.reply(status.message, true);
+                return false;
+            }
             try {
                 const done = Math.max(0, Math.floor(Number(getSetting(mingyunPullsKey(e.user_id))) || 0));
                 if (done >= MINGYUN_MAX_PULLS) {
@@ -731,9 +741,14 @@ export class MajsoulGacha extends plugin {
             await e.reply('此功能仅限群聊使用');
             return true;
         }
-        const match = e.msg.match(/^#?(?:切换|使用)?命运初逢(?:\s*(樱花|竹林))?$/);
+        const match = e.msg.match(MINGYUN_COMMAND);
         const label = match?.[1];
         if (!label) {
+            const status = getMingyunStatus();
+            if (!status.open) {
+                await e.reply(status.message, true);
+                return true;
+            }
             let cur = null;
             try {
                 cur = await this.gachaCore.resolveUserPool(e.group_id, e.user_id);
@@ -783,7 +798,7 @@ export class MajsoulGacha extends plugin {
             const routeToken = tokens.slice(1).find(t => /樱花|竹林/.test(t)) || name;
             const poolId = mingyunPoolId(routeToken);
             if (!poolId) {
-                await e.reply('请指定命运初逢的路线：#切换命运初逢 樱花 或 #切换命运初逢 竹林', true);
+                await e.reply(getMingyunStatus().message || '请指定命运初逢的路线：#切换命运初逢 樱花 或 #切换命运初逢 竹林', true);
                 return true;
             }
             if (await this._setUserPool(e, poolId)) {

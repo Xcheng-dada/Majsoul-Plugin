@@ -7,7 +7,7 @@ import { getSetting, setSetting, delSetting, getSettingsByPrefix } from './Setti
 import { getDatabase } from './MajsoulDatabase.js';
 import {
     MINGYUN_POOLS,
-    MINGYUN_END_AT,
+    getMingyunStatus,
     MINGYUN_PITY,
     MINGYUN_MAX_PULLS,
     isMingyunPool,
@@ -184,8 +184,7 @@ export default class GachaCore {
     // 计划池门控：自定义UP池在排期窗口外、联动池未开放时视为不存在（个人残留选择会自动回退）
     async poolExists(poolId) {
         if (poolId === 'male' || poolId === 'female') return true;
-        // 命运初逢：限时开放（结束时间后视为不存在）
-        if (isMingyunPool(poolId)) return Date.now() < MINGYUN_END_AT;
+        if (isMingyunPool(poolId)) return getMingyunStatus().open;
         const data = await this.gachaLoader();
         if (typeof poolId === 'string' && poolId.startsWith('custom:')) {
             if (!data[poolId]) return false;
@@ -227,8 +226,8 @@ export default class GachaCore {
                     return globalPool;
                 }
                 if (isMingyunPool(globalPool)) {
-                    // 命运初逢：已抽满 50 次（卡池关闭）的玩家回退默认樱花之路
-                    return this._isMingyunClosed(userId) ? 'female' : globalPool;
+                    // 全局池也要遵守活动排期和个人抽数上限
+                    return getMingyunStatus().open && !this._isMingyunClosed(userId) ? globalPool : 'female';
                 }
                 if (await this.poolExists(globalPool)) {
                     if (!String(globalPool).startsWith('custom:')) {
@@ -264,14 +263,17 @@ export default class GachaCore {
 
         const pool = await this.gachaLoader();
         // options.poolName：调用方已解析好的池（_doGacha 按它算折扣/校验十连）；否则现场解析
-        const poolName = (options.poolName && await this.poolExists(options.poolName))
+        // 显式指定命运初逢时在下方复核时间，避免扣费后跨过截止时间而误抽其他池。
+        const poolName = (isMingyunPool(options.poolName) || (options.poolName && await this.poolExists(options.poolName)))
             ? options.poolName
             : await this.resolveUserPool(groupId, userId);
 
         // ---- 命运初逢：仅可十连 + 50 抽保底（必得 1 位未拥有的雀士）----
         const mingyun = isMingyunPool(poolName);
-        if (mingyun && times !== 10) {
-            throw new Error('「命运初逢」仅可十连寻觅');
+        if (mingyun) {
+            const status = getMingyunStatus();
+            if (!status.open) throw new Error(status.message);
+            if (times !== 10) throw new Error('「命运初逢」仅可十连寻觅');
         }
         // 命运初逢：个人累计抽满 50 次后卡池立即关闭，不能再抽
         if (mingyun && userId != null) {
@@ -772,7 +774,7 @@ export default class GachaCore {
             { id: 'female', name: '樱花之路' }
         ];
         // 命运初逢：活动期间开放（樱花 / 竹林两条路线，仅可十连、8 折、50 抽保底）
-        if (Date.now() < MINGYUN_END_AT) {
+        if (getMingyunStatus().open) {
             for (const [id, info] of Object.entries(MINGYUN_POOLS)) {
                 pools.push({ id, name: info.title });
             }

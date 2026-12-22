@@ -1,5 +1,5 @@
 // plugins/Majsoul-Plugin/utils/MingyunPool.js
-// 「命运初逢」限时活动池（官方 2027-01-01 11:00 ~ 2027-01-13 04:59，已提前开服）
+// 「命运初逢」限时活动池，樱花和竹林共用北京时间排期
 // 官方规则：
 //   - 寻觅前可选「命运初逢-樱花」或「命运初逢-竹林」两条路线
 //   - 仅可十连寻觅，享受 8 折
@@ -21,8 +21,17 @@ export const MINGYUN_EXCLUDED = ['筱原米亚', '金乌', '墨菲', '泠星', '
 export const MINGYUN_PITY = 50;       // 至多 50 次必得 1 位未拥有雀士
 export const MINGYUN_MAX_PULLS = 50;  // 抽满 50 次后卡池立即关闭（按 QQ 账号计）
 export const MINGYUN_DISCOUNT = 0.8;  // 十连 8 折（原价 1800 → 1440）
-// 结束时间：2027-01-13 04:59（+08:00）
+const MINGYUN_START_TEXT = '2027-01-01 11:00';
+export const MINGYUN_START_AT = Date.parse(MINGYUN_START_TEXT.replace(' ', 'T') + ':00+08:00');
 export const MINGYUN_END_AT = new Date('2027-01-13T04:59:00+08:00').getTime();
+
+export function getMingyunStatus (now = Date.now()) {
+  if (now < MINGYUN_START_AT) {
+    return { open: false, message: `「命运初逢」尚未开放，将于北京时间 ${MINGYUN_START_TEXT} 开放` };
+  }
+  if (now >= MINGYUN_END_AT) return { open: false, message: '「命运初逢」活动已结束' };
+  return { open: true, message: '' };
+}
 
 export function isMingyunPool (poolId) {
   return typeof poolId === 'string' && Object.prototype.hasOwnProperty.call(MINGYUN_POOLS, poolId);
